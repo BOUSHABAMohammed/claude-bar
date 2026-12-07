@@ -68,6 +68,16 @@ When claude-bar first runs, macOS shows a Keychain access dialog from your brows
 
 Click **"Always Allow"** to avoid being asked again. The prompt is from your browser and macOS, not from claude-bar.
 
+### Full Disk Access (one-time)
+
+Recent macOS versions block apps from reading other apps' data, including browser cookie stores, unless they have **Full Disk Access**. claude-bar is installed as its own app, **`~/Applications/Claude Bar.app`**, so you grant that permission to claude-bar alone. Python and your other scripts don't get it.
+
+*System Settings → Privacy & Security → Full Disk Access → **+** → `~/Applications/Claude Bar.app`*
+
+Until access is granted, the menu shows 🔒 and a **🔒 Grant Full Disk Access…** item that opens that settings pane and shows the app in Finder.
+
+> Don't grant Full Disk Access to `python3` itself. Every Python script on your Mac would get it.
+
 ### What claude-bar does NOT do
 
 - Does **not** read passwords, payment details, or any cookies other than the session token
@@ -100,10 +110,12 @@ curl -fsSL https://raw.githubusercontent.com/BOUSHABAMohammed/claude-bar/main/in
 3. Downloads the release source archive from GitHub into `~/.local/share/claude-bar/`
 4. Strips the macOS Gatekeeper quarantine flag (prevents "unidentified developer" errors)
 5. Runs `uv sync` to install Python dependencies into an isolated virtual environment
-6. Creates a `run.sh` launcher in the install directory
+6. Builds `Claude Bar.app` with [PyInstaller](https://pyinstaller.org) (`build_app.sh`) and copies it to `~/Applications/`
 7. Optionally writes and loads a LaunchAgent so claude-bar starts at login
 
-Everything is self-contained in `~/.local/share/claude-bar/`. Nothing is written to system directories or `/usr/local`.
+Source and build environment live in `~/.local/share/claude-bar/`, the app in `~/Applications/`. Nothing is written to system directories or `/usr/local`.
+
+After installing, grant Full Disk Access to the app once (see [Full Disk Access](#full-disk-access-one-time)).
 
 ---
 
@@ -113,8 +125,12 @@ Everything is self-contained in `~/.local/share/claude-bar/`. Nothing is written
 git clone https://github.com/BOUSHABAMohammed/claude-bar.git
 cd claude-bar
 uv sync --frozen --no-dev
-.venv/bin/python claude_bar.py
+./build_app.sh                       # builds dist/Claude Bar.app
+cp -R "dist/Claude Bar.app" ~/Applications/
+open ~/Applications/Claude\ Bar.app
 ```
+
+Running `.venv/bin/python claude_bar.py` directly also works for development. In that case macOS checks the Python interpreter's permissions, not the app's.
 
 > Don't have `uv`? Install it with `brew install uv`
 
@@ -127,7 +143,7 @@ Quit claude-bar at any time from its menu. Because the LaunchAgent is configured
 **Restart from the terminal:**
 
 ```bash
-~/.local/share/claude-bar/run.sh
+open ~/Applications/Claude\ Bar.app
 ```
 
 **Restart via launchd (if you installed the LaunchAgent):**
@@ -156,11 +172,13 @@ claude-bar checks for updates automatically at startup. When a new version is av
 
 > `🆕 Update available: v1.x.x — click to open`
 
-Clicking it opens the GitHub release page in your browser. Then re-run the install command to apply the update — the script overwrites the install directory in place:
+Clicking it opens the GitHub release page in your browser. Then re-run the install command to apply the update. The script overwrites the install directory and rebuilds the app in place:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/BOUSHABAMohammed/claude-bar/main/install.sh | bash
 ```
+
+The rebuilt app is signed ad hoc, so macOS may treat it as a new app. If the menu shows 🔒 after an update, turn **Claude Bar** off and on again in Full Disk Access.
 
 ---
 
@@ -168,8 +186,10 @@ curl -fsSL https://raw.githubusercontent.com/BOUSHABAMohammed/claude-bar/main/in
 
 ```bash
 launchctl unload ~/Library/LaunchAgents/com.user.claude-bar.plist 2>/dev/null || true
-rm -rf ~/.local/share/claude-bar ~/Library/LaunchAgents/com.user.claude-bar.plist
+rm -rf ~/.local/share/claude-bar ~/Library/LaunchAgents/com.user.claude-bar.plist ~/Applications/Claude\ Bar.app
 ```
+
+Then remove **Claude Bar** from *System Settings → Privacy & Security → Full Disk Access*.
 
 ---
 
@@ -189,17 +209,17 @@ This means your browser session cookie has expired or been cleared. Log back in 
 
 ### "Error: no access to browser cookies" / 🔒 in menu bar
 
-Recent macOS versions block apps from reading other apps' data (including browser cookie stores) unless they have **Full Disk Access**. claude-bar runs on Python, so the Python interpreter needs that permission:
+claude-bar needs Full Disk Access to read your browser's cookie store (see [Full Disk Access](#full-disk-access-one-time)):
 
-1. Click **🔒 Grant Full Disk Access…** in the claude-bar menu — it opens *System Settings → Privacy & Security → Full Disk Access* and reveals the Python binary in Finder
-2. Drag that binary into the list (or click **+**, press `Cmd+Shift+G` and paste its path) and enable it
+1. Click **🔒 Grant Full Disk Access…** in the claude-bar menu. It opens *System Settings → Privacy & Security → Full Disk Access* and shows `Claude Bar.app` in Finder
+2. Drag the app into the list (or click **+** and choose it), then turn it on. If it's already listed, turn it off and on again
 3. Restart claude-bar:
 
 ```bash
 launchctl kickstart -k gui/$(id -u)/com.user.claude-bar
 ```
 
-The exact binary path is also printed in the logs (see **Checking logs**).
+The exact path that needs access is also printed in the logs (see **Checking logs**).
 
 ### "Error: not logged in to claude.ai in a browser" / 🔑 in menu bar
 
@@ -237,7 +257,7 @@ By default claude-bar tries Chrome, Safari, Firefox, Brave, and Edge in order. T
 ~/.local/share/claude-bar/run.sh --browser edge
 ```
 
-To persist the choice, edit `~/.local/share/claude-bar/run.sh` and append `--browser <name>` to the last line.
+To make the choice permanent for start at login, add `<string>--browser</string>` and `<string><name></string>` after the app path in `ProgramArguments` in `~/Library/LaunchAgents/com.user.claude-bar.plist`, then unload and load it again.
 
 ---
 

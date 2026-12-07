@@ -34,7 +34,9 @@ ICON_SETUP_DELAY_SECS = 0.5  # give the run loop time to start before loading th
 UPDATE_CHECK_DELAY_SECS = 5.0  # wait for run loop to settle before hitting GitHub
 COOKIE_NAMES = ("sessionKey", "__Secure-next-auth.session-token")
 BROWSERS = ("chrome", "safari", "firefox", "brave", "edge")  # edge support on macOS is limited in rookiepy
-ICON_PATH = pathlib.Path(__file__).parent / "icons8-claude-ai-96.png"
+# Inside the PyInstaller .app bundle, data files live under sys._MEIPASS
+RESOURCE_DIR = pathlib.Path(getattr(sys, "_MEIPASS", pathlib.Path(__file__).parent))
+ICON_PATH = RESOURCE_DIR / "icons8-claude-ai-96.png"
 FULL_DISK_ACCESS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
 # rookiepy error fragments meaning macOS privacy protection blocked the cookie store
 PERMISSION_ERROR_HINTS = (
@@ -87,9 +89,14 @@ class NoCookieError(RuntimeError):
     """Cookie stores were readable but none holds a claude.ai session."""
 
 
-def python_binary() -> str:
-    """Real path of the running interpreter: the binary macOS privacy settings apply to."""
-    return os.path.realpath(sys.executable)
+def access_target() -> str:
+    """Path that needs Full Disk Access: the .app bundle when packaged, else the interpreter."""
+    exe = pathlib.Path(os.path.realpath(sys.executable))
+    if getattr(sys, "frozen", False):
+        for parent in exe.parents:
+            if parent.suffix == ".app":
+                return str(parent)
+    return str(exe)
 
 
 def _is_permission_error(exc: Exception) -> bool:
@@ -131,7 +138,7 @@ def build_session(browser: str | None = None) -> requests.Session:
     if blocked:
         raise CookieAccessError(
             f"macOS blocked access to cookies of: {', '.join(blocked)}. "
-            f"Grant Full Disk Access to {python_binary()}"
+            f"Grant Full Disk Access to {access_target()}"
         )
     if browser:
         raise NoCookieError(f"No claude.ai session cookie found in '{browser}'.")
@@ -300,10 +307,10 @@ class ClaudeBar(rumps.App):
         subprocess.Popen(["open", self._update_url])
 
     def on_grant_access(self, _):
-        # Open the Full Disk Access pane and reveal the interpreter in Finder
+        # Open the Full Disk Access pane and reveal the app in Finder
         # so it can be dragged into the list.
         subprocess.Popen(["open", FULL_DISK_ACCESS_URL])
-        subprocess.Popen(["open", "-R", python_binary()])
+        subprocess.Popen(["open", "-R", access_target()])
 
     def on_toggle_summary(self, _):
         self._show_summary = not self._show_summary
@@ -462,6 +469,8 @@ class ClaudeBar(rumps.App):
 # ---------------------------------------------------------------------------
 
 def main():
+    # launchd redirects stdout to a file; flush each line so the log is readable live
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description="Claude usage menu bar app")
     parser.add_argument(
         "--browser",

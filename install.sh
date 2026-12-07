@@ -10,6 +10,10 @@ GITHUB_REPO="claude-bar"
 
 VERSION="${1:-latest}"
 INSTALL_DIR="$HOME/.local/share/claude-bar"
+APP_NAME="Claude Bar"
+APP_PATH="$HOME/Applications/${APP_NAME}.app"
+# Set CLAUDE_BAR_SRC=/path/to/checkout to install from local source (for testing)
+LOCAL_SRC="${CLAUDE_BAR_SRC:-}"
 LAUNCHAGENT_PLIST="$HOME/Library/LaunchAgents/com.user.claude-bar.plist"
 
 # --- Terminal colours ---
@@ -26,7 +30,9 @@ die()  { echo -e "\n${RED}Error:${NC} $*" >&2; exit 1; }
 # ============================================================
 # 1. Resolve version
 # ============================================================
-if [[ "$VERSION" == "latest" ]]; then
+if [[ -n "$LOCAL_SRC" ]]; then
+    VERSION="local"
+elif [[ "$VERSION" == "latest" ]]; then
     step "Resolving latest release..."
     VERSION=$(
         curl -fsSL \
@@ -60,11 +66,16 @@ else
 fi
 
 # ============================================================
-# 4. Download release tarball
+# 4. Get the source: download release tarball, or copy a local checkout
 # ============================================================
 step "Installing claude-bar ${VERSION} to ${INSTALL_DIR}..."
 mkdir -p "$INSTALL_DIR"
 
+if [[ -n "$LOCAL_SRC" ]]; then
+    echo "   Copying local source from ${LOCAL_SRC}..."
+    rsync -a --delete --exclude .git --exclude .venv --exclude build --exclude dist \
+        --exclude claude-bar.log "${LOCAL_SRC}/" "$INSTALL_DIR/"
+else
 TARBALL_URL="https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/archive/refs/tags/${VERSION}.tar.gz"
 TMP_TARBALL=$(mktemp /tmp/claude-bar-XXXXXX.tar.gz)
 trap 'rm -f "$TMP_TARBALL"' EXIT
@@ -78,6 +89,7 @@ curl -fsSL "$TARBALL_URL" -o "$TMP_TARBALL" \
 # ============================================================
 echo "   Extracting..."
 tar -xzf "$TMP_TARBALL" -C "$INSTALL_DIR" --strip-components=1
+fi
 
 # ============================================================
 # 6. Strip Gatekeeper quarantine (prevents "unidentified developer" block)
@@ -92,15 +104,27 @@ step "Installing Python dependencies..."
 (cd "$INSTALL_DIR" && uv sync --frozen --no-dev)
 
 # ============================================================
-# 8. Write run.sh into the install directory
+# 8. Build "Claude Bar.app" and install it to ~/Applications
+#    A dedicated app bundle lets Full Disk Access be granted to
+#    claude-bar alone instead of to the shared Python interpreter.
 # ============================================================
-step "Writing run.sh..."
-cat > "$INSTALL_DIR/run.sh" << 'RUNEOF'
+step "Building ${APP_NAME}.app..."
+(cd "$INSTALL_DIR" && ./build_app.sh >"$INSTALL_DIR/build.log" 2>&1) \
+    || die "App build failed. See ${INSTALL_DIR}/build.log"
+
+pkill -f "${APP_NAME}.app/Contents/MacOS/" 2>/dev/null || true
+pkill -f ".venv/bin/python claude_bar.py" 2>/dev/null || true  # pre-app installs
+mkdir -p "$HOME/Applications"
+rm -rf "$APP_PATH"
+cp -R "$INSTALL_DIR/dist/${APP_NAME}.app" "$APP_PATH"
+rm -rf "$INSTALL_DIR/build" "$INSTALL_DIR/dist"
+echo "   Installed ${APP_PATH}"
+
+# run.sh is kept so LaunchAgents from older installs keep working
+cat > "$INSTALL_DIR/run.sh" << RUNEOF
 #!/usr/bin/env bash
-# Launcher for claude-bar — do not edit INSTALL_DIR directly,
-# re-run the installer to update.
-cd "$HOME/.local/share/claude-bar"
-exec .venv/bin/python claude_bar.py "$@"
+# Launcher for claude-bar — re-run the installer to update.
+exec "${APP_PATH}/Contents/MacOS/${APP_NAME}" "\$@"
 RUNEOF
 chmod +x "$INSTALL_DIR/run.sh"
 
@@ -126,8 +150,7 @@ if [[ "$AUTOSTART" == "y" || "$AUTOSTART" == "Y" ]]; then
 
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
-        <string>${INSTALL_DIR}/run.sh</string>
+        <string>${APP_PATH}/Contents/MacOS/${APP_NAME}</string>
     </array>
 
     <!-- Start immediately when launchd loads the agent -->
@@ -162,6 +185,7 @@ if [[ "$AUTOSTART" == "y" || "$AUTOSTART" == "Y" ]]; then
 </plist>
 EOF
 
+    launchctl unload "$LAUNCHAGENT_PLIST" 2>/dev/null || true
     launchctl load "$LAUNCHAGENT_PLIST"
     echo "   LaunchAgent installed and loaded — claude-bar will start at login."
 fi
@@ -172,10 +196,15 @@ fi
 echo ""
 echo -e "${GREEN}${BOLD}✓ claude-bar ${VERSION} installed successfully!${NC}"
 echo ""
+echo -e "${BOLD}One-time step:${NC} grant Full Disk Access to ${APP_NAME}.app so it can read"
+echo "your browser's claude.ai cookie (only this app gets access, not Python):"
+echo "   System Settings → Privacy & Security → Full Disk Access → + → ${APP_PATH}"
+echo "   (after each update, toggle it off and on again if the menu shows 🔒)"
+echo ""
 echo "Run it now:"
-echo "   $INSTALL_DIR/run.sh"
+echo "   open \"$APP_PATH\""
 echo ""
 echo "To uninstall:"
 echo "   launchctl unload ~/Library/LaunchAgents/com.user.claude-bar.plist 2>/dev/null || true"
-echo "   rm -rf ~/.local/share/claude-bar ~/Library/LaunchAgents/com.user.claude-bar.plist"
+echo "   rm -rf ~/.local/share/claude-bar ~/Library/LaunchAgents/com.user.claude-bar.plist \"$APP_PATH\""
 echo ""
