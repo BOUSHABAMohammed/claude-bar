@@ -187,6 +187,24 @@ xattr -r -d com.apple.quarantine ~/.local/share/claude-bar
 
 This means your browser session cookie has expired or been cleared. Log back in to [claude.ai](https://claude.ai) in your browser, then restart claude-bar.
 
+### "Error: no access to browser cookies" / 🔒 in menu bar
+
+Recent macOS versions block apps from reading other apps' data (including browser cookie stores) unless they have **Full Disk Access**. claude-bar runs on Python, so the Python interpreter needs that permission:
+
+1. Click **🔒 Grant Full Disk Access…** in the claude-bar menu — it opens *System Settings → Privacy & Security → Full Disk Access* and reveals the Python binary in Finder
+2. Drag that binary into the list (or click **+**, press `Cmd+Shift+G` and paste its path) and enable it
+3. Restart claude-bar:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.user.claude-bar
+```
+
+The exact binary path is also printed in the logs (see **Checking logs**).
+
+### "Error: not logged in to claude.ai in a browser" / 🔑 in menu bar
+
+The cookie stores were readable but none holds a claude.ai session. Log in to [claude.ai](https://claude.ai) in Chrome or Safari, then click **Refresh Now**.
+
 ### No data / shows "?" in menu bar
 
 - Make sure you are logged in to `claude.ai` in Chrome or Safari

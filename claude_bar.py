@@ -8,8 +8,10 @@ Run: python claude_bar.py
 import argparse
 import datetime
 import json
+import os
 import pathlib
 import subprocess
+import sys
 import threading
 import urllib.request
 from datetime import timezone
@@ -24,7 +26,7 @@ from color_utils import (
     set_menu_title,
 )
 
-VERSION = "1.0.2"  # bump this with each release
+VERSION = "1.0.3"  # bump this with each release
 GITHUB_REPO = "BOUSHABAMohammed/claude-bar"
 
 REFRESH_INTERVAL = 300  # seconds
@@ -33,6 +35,14 @@ UPDATE_CHECK_DELAY_SECS = 5.0  # wait for run loop to settle before hitting GitH
 COOKIE_NAMES = ("sessionKey", "__Secure-next-auth.session-token")
 BROWSERS = ("chrome", "safari", "firefox", "brave", "edge")  # edge support on macOS is limited in rookiepy
 ICON_PATH = pathlib.Path(__file__).parent / "icons8-claude-ai-96.png"
+FULL_DISK_ACCESS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+# rookiepy error fragments meaning macOS privacy protection blocked the cookie store
+PERMISSION_ERROR_HINTS = (
+    "unable to open database file",
+    "operation not permitted",
+    "full disk access",
+    "permission denied",
+)
 
 # Set to False to hide the percentage summary next to the menu bar icon.
 # Can also be toggled at runtime via the menu.
@@ -69,31 +79,63 @@ def check_for_update() -> tuple[str, str] | None:
 # Auth / cookie helpers
 # ---------------------------------------------------------------------------
 
+class CookieAccessError(RuntimeError):
+    """macOS blocked reading the browser cookie store (Full Disk Access missing)."""
+
+
+class NoCookieError(RuntimeError):
+    """Cookie stores were readable but none holds a claude.ai session."""
+
+
+def python_binary() -> str:
+    """Real path of the running interpreter: the binary macOS privacy settings apply to."""
+    return os.path.realpath(sys.executable)
+
+
+def _is_permission_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return isinstance(exc, PermissionError) or any(h in msg for h in PERMISSION_ERROR_HINTS)
+
+
 def get_session_cookie(browser: str):
-    """Return (name, value) for the first matching claude.ai session cookie."""
+    """Return (name, value, blocked) for the first matching claude.ai session cookie.
+
+    blocked is True when macOS denied access to the browser's cookie store.
+    """
     try:
         loader = getattr(rookiepy, browser)
         for c in loader(["claude.ai"]):
             if c["name"] in COOKIE_NAMES:
-                return c["name"], c["value"]
+                return c["name"], c["value"], False
     except Exception as exc:
-        print(f"[claude_bar] {browser}: {type(exc).__name__}")
-    return None, None
+        blocked = _is_permission_error(exc)
+        print(f"[claude_bar] {browser}: {type(exc).__name__}"
+              f"{' (access denied)' if blocked else ''}: {str(exc).splitlines()[0][:150]}")
+        return None, None, blocked
+    return None, None, False
 
 
 def build_session(browser: str | None = None) -> requests.Session:
     """Build a requests.Session with the claude.ai session cookie attached."""
     browsers_to_try = (browser,) if browser else BROWSERS
+    blocked = []
     for b in browsers_to_try:
-        name, val = get_session_cookie(b)
+        name, val, was_blocked = get_session_cookie(b)
         if val:
             print(f"[claude_bar] Using cookie '{name}' from {b}")
             s = requests.Session(impersonate="chrome120")
             s.cookies.set(name, val, domain="claude.ai")
             return s
+        if was_blocked:
+            blocked.append(b)
+    if blocked:
+        raise CookieAccessError(
+            f"macOS blocked access to cookies of: {', '.join(blocked)}. "
+            f"Grant Full Disk Access to {python_binary()}"
+        )
     if browser:
-        raise RuntimeError(f"No session cookie found in '{browser}'.")
-    raise RuntimeError(
+        raise NoCookieError(f"No claude.ai session cookie found in '{browser}'.")
+    raise NoCookieError(
         "No claude.ai session cookie found. "
         "Log in to Claude in Chrome or Safari first."
     )
@@ -173,6 +215,7 @@ class ClaudeBar(rumps.App):
         set_menu_title(self.credits_hdr, make_section_header("Extra Credits"))
         self._set_credits_visible(False)  # hidden until first refresh confirms is_enabled
         self.update_item._menuitem.setHidden_(True)  # shown only when update is available
+        self.fix_access_item._menuitem.setHidden_(True)  # shown only on cookie access errors
         self._refresh(None)
         rumps.Timer(self._setup_icon, ICON_SETUP_DELAY_SECS).start()
         rumps.Timer(self._start_update_check, UPDATE_CHECK_DELAY_SECS).start()
@@ -191,6 +234,8 @@ class ClaudeBar(rumps.App):
         self.refresh_btn = rumps.MenuItem("  ⟳ Refresh Now", callback=self.on_refresh)
         self.summary_toggle = rumps.MenuItem("", callback=self.on_toggle_summary)
         self.last_item = rumps.MenuItem("  Last updated: —")
+        self.fix_access_item = rumps.MenuItem(
+            "  🔒 Grant Full Disk Access…", callback=self.on_grant_access)
         self.update_item = rumps.MenuItem("  🆕 Update available", callback=self.on_open_update)
         self.version_item = rumps.MenuItem(f"  v{VERSION}")
 
@@ -198,7 +243,7 @@ class ClaudeBar(rumps.App):
             self.five_h_hdr, self.five_h_row, None,
             self.seven_d_hdr, self.seven_d_row, None,
             self.credits_hdr, self.credits_row, None,
-            self.summary_toggle, self.refresh_btn, self.last_item, None,
+            self.summary_toggle, self.refresh_btn, self.last_item, self.fix_access_item, None,
             self.update_item,
             self.version_item,
         ]
@@ -254,6 +299,12 @@ class ClaudeBar(rumps.App):
     def on_open_update(self, _):
         subprocess.Popen(["open", self._update_url])
 
+    def on_grant_access(self, _):
+        # Open the Full Disk Access pane and reveal the interpreter in Finder
+        # so it can be dragged into the list.
+        subprocess.Popen(["open", FULL_DISK_ACCESS_URL])
+        subprocess.Popen(["open", "-R", python_binary()])
+
     def on_toggle_summary(self, _):
         self._show_summary = not self._show_summary
         self._update_toggle_label()
@@ -292,7 +343,19 @@ class ClaudeBar(rumps.App):
         if self._org_id is None:
             self._org_id = get_org_id(self._session)
 
+    def _show_error(self, title: str, message: str):
+        self.title = title
+        set_menu_title(self.last_item, make_plain(f"  Error: {message}", ColorKey.ERROR))
+
     def _handle_error(self, exc: Exception):
+        print(f"[claude_bar] refresh error: {type(exc).__name__}: {str(exc)[:300]}")
+        self.fix_access_item._menuitem.setHidden_(not isinstance(exc, CookieAccessError))
+        if isinstance(exc, CookieAccessError):
+            self._show_error("⚡ 🔒", "no access to browser cookies")
+            return
+        if isinstance(exc, NoCookieError):
+            self._show_error("⚡ 🔑", "not logged in to claude.ai in a browser")
+            return
         resp = getattr(exc, "response", None)
         if resp is not None:
             code = resp.status_code
@@ -307,10 +370,8 @@ class ClaudeBar(rumps.App):
                 set_menu_title(self.last_item,
                     make_plain(f"  HTTP error {code}", ColorKey.ERROR))
         else:
-            self.title = "⚡ ?"
-            set_menu_title(self.last_item,
-                make_plain(f"  Error: {type(exc).__name__}", ColorKey.ERROR))
-            print(f"[claude_bar] refresh error: {type(exc).__name__}: {str(exc)[:200]}")
+            detail = str(exc).splitlines()[0][:60] if str(exc) else ""
+            self._show_error("⚡ ?", f"{type(exc).__name__}{': ' + detail if detail else ''}")
 
     def _refresh(self, _):
         with self._refresh_lock:
@@ -374,6 +435,8 @@ class ClaudeBar(rumps.App):
                                 "   Starts when a message is sent" if fmt_reset(fh_resets) == "unknown" else f"  resets in {fmt_reset(fh_resets)}")
             self._render_window(self.seven_d_row, sd_util,
                                 f"  resets {fmt_date(sd_resets)}")
+
+            self.fix_access_item._menuitem.setHidden_(True)
 
             # Update title and timestamp FIRST — before credits which may fail
             self._last_fh_pct = fh_util
